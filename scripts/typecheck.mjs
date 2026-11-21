@@ -16,11 +16,36 @@ fs.symlinkSync(PI_NM, path.join(work, "node_modules"), "dir");
 fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ type: "module" }));
 fs.copyFileSync(SRC, path.join(work, "todos.ts"));
 
+// At runtime pi's extension loader (dist/core/extensions/loader.js) aliases
+// `@earendil-works/pi-ai` to its extension view: pi-ai's compat entry plus a
+// StringEnum built with TypeBox, so schemas inside `Type.Object` infer like
+// TypeBox. The published package instead returns pi-schema `Schema<T>`, whose
+// static type TypeBox's `Static` cannot read (params would infer as unknown).
+// Mirror the loader alias so the type check sees what pi actually runs;
+// releases without the view (pi < 1.6) fall back to the plain package.
+const piAiView = path.join(
+	PI_NM,
+	"@earendil-works/pi-coding-agent/dist/core/extensions/pi-ai-extension-view.d.ts",
+);
+const paths = fs.existsSync(piAiView) ? { "@earendil-works/pi-ai": [piAiView] } : {};
+fs.writeFileSync(
+	path.join(work, "tsconfig.json"),
+	JSON.stringify({
+		compilerOptions: {
+			target: "es2022",
+			module: "esnext",
+			moduleResolution: "bundler",
+			strict: true,
+			skipLibCheck: true,
+			noEmit: true,
+			paths,
+		},
+		include: ["todos.ts"],
+	}),
+);
+
 try {
-	execSync(
-		`${TSC} ${path.join(work, "todos.ts")} --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck`,
-		{ stdio: "inherit", cwd: work },
-	);
+	execSync(`${TSC} -p ${path.join(work, "tsconfig.json")}`, { stdio: "inherit", cwd: work });
 	console.log(`typecheck: OK — ${SRC} against ${PI_NM}`);
 } catch {
 	process.exitCode = 1;

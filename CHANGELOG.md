@@ -1,4 +1,23 @@
 # Changelog
+
+## 1.3.0 (2026-11-21)
+
+- **Adapted to pi 1.6.** `Component.render()` now returns `readonly string[]`
+  (#9549): the detail overlay's `render` and the `/todos` command's inline
+  component types declare the readonly array. Nothing ever mutated render
+  output, so behavior is unchanged.
+- **The expand hint follows pi's keybindings.** `renderResult` now uses the
+  injected `context.keyHint()` instead of the `keyHint` import from
+  pi-coding-agent, so the "(… to expand)" hint reflects the user's configured
+  keybindings rather than the extension's own copy (pi 1.5 recommendation).
+- **typecheck now mirrors pi's runtime view of pi-ai.** pi's extension loader
+  aliases `@earendil-works/pi-ai` to an extension view whose `StringEnum` is
+  built with TypeBox; `scripts/typecheck.mjs` reproduces that alias in its
+  generated tsconfig, so `Static<TodoParams>` resolves the action union exactly
+  as pi executes it (against the published package, `params.action` would
+  infer as `unknown`). Releases without the view (pi < 1.6) fall back to the
+  plain package.
+- No agent-facing text changes; still 82 tests, all passing against pi 1.6.0.
 ## 1.2.2 (2026-10-25)
 
 - **One door for the store** — `readStore` is now the only place the todo
