@@ -1532,7 +1532,7 @@ async function updateTodoStatus(
 	ctx: ExtensionContext,
 ): Promise<TodoRecord | TodoError> {
 	const { out: result } = await closeWithPromotion(todosDir, ctx, id, () =>
-		mutateTodo(todosDir, id, ctx, (t) => {
+		mutateTodo(todosDir, id, ctx, (t): undefined => {
 			t.status = status;
 		})
 	);
@@ -1816,7 +1816,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 					if ("kind" in resolved) return toolErrorResult(todosDir, "update", resolved);
 					const { id: normalizedId } = resolved;
 					const { out: result, promo: siblingPromo } = await closeWithPromotion(todosDir, ctx, normalizedId, () =>
-						mutateTodo(todosDir, normalizedId, ctx, (t) => {
+						mutateTodo(todosDir, normalizedId, ctx, (t): undefined => {
 							if (params.title !== undefined) t.title = params.title;
 							if (params.status !== undefined) t.status = params.status;
 							if (params.tags !== undefined) t.tags = params.tags;

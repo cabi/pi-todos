@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.1 (2026-12-06)
+
+- **Verified against pi 1.8.0** (newest release; 1.6.0 was the last checked).
+  Nothing in 1.6.1 → 1.8.0 touches the surfaces this extension uses: the
+  breaking changes (Windows Git Bash `commandTransport`, the
+  `SessionManager.open` sessionDir default, telemetry and
+  `showCacheMissNotices` removal) and the additions (`blockedKind`,
+  `pi.appendUsage`) all pass it by. Loaded through pi's own extension loader,
+  the `todo` tool, the `/todos` command and the `session_start` /
+  `session_compact` handlers register without errors or warnings.
+- **Two `mutateTodo` callbacks now declare their return type.** The
+  `updateTodoStatus` and `update`-action callbacks mutate in place and return
+  nothing; they now say so (`(t): undefined => { … }`) so they satisfy the
+  callback contract (`TodoError | NO_WRITE | undefined`) under strict
+  TypeScript 5.x too — `tsc` 5.9 rejects the inferred `void` where tsgo 7.0
+  accepts it. Type-level only; no behavior change.
+- No agent-facing text changes; still 82 tests, all passing against pi 1.8.0.
+
 ## 1.3.0 (2026-11-21)
 
 - **Adapted to pi 1.6.** `Component.render()` now returns `readonly string[]`
