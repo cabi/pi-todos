@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Functionality tests for todos.ts (100 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results).
+// Functionality tests for todos.ts (103 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status).
 // Transpiles the extension with tsc, loads it with a mock pi, and drives the real tool execute(). Run: node test/todos.test.mjs
 import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -605,5 +605,46 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 		broken[0] ? why(broken[0]) + JSON.stringify(broken[0].details) : "",
 	);
 }
+// ---------- #14 /todos dialogs: both custom() calls report a blocked "question" (OSC 7501) ----------
+{
+	// Real theme + keybindings from the pi release, as pi's ui.custom host hands them in.
+	const fromPi = (rel) => import(pathToFileURL(path.join(PI_NM, rel)).href);
+	const { theme, initTheme } = await fromPi("@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
+	try {
+		initTheme();
+	} catch {}
+	const { KeybindingsManager } = await fromPi("@earendil-works/pi-coding-agent/dist/core/keybindings.js");
+	const keybindings = new KeybindingsManager();
+	const captured = [];
+	const ui = {
+		confirm: async () => true,
+		notify: () => {},
+		setEditorText: () => {},
+		custom: (factory, options) =>
+			new Promise((resolve) => {
+				const tui = { requestRender() {}, terminal: { rows: 24, columns: 80 } };
+				captured.push({ comp: factory(tui, theme, keybindings, resolve), options });
+			}),
+	};
+	const cmd = pi.commands.find((c) => c.name === "todos").def;
+	void cmd.handler("", makeCtx({ hasUI: true, ui })); // stays open: done() is never called here
+	const waitFor = async (n) => {
+		for (let i = 0; i < 100 && captured.length < n; i++) await sleep(10);
+	};
+	const press = async (data) => {
+		captured.at(-1).comp.render(80);
+		captured.at(-1).comp.handleInput(data);
+		await sleep(20); // the swap behind the root component is one async file read away
+	};
+	await waitFor(1); // the handler lists the store before it opens the selector
+	await press("\r"); // selector → action menu, swapped in behind the same root component
+	await press("\r"); // action menu, first option "view" → detail overlay, the second custom() call
+	check("/todos: selector and detail overlay both opened", captured.length === 2, `${captured.length} custom() call(s)`);
+	const blocked = captured.map((c) => c.options?.blocked);
+	const isQuestion = (b) => b?.kind === "question" && typeof b?.message === "string" && b.message.length > 0;
+	check("/todos: selector reports blocked kind question with a message", isQuestion(blocked[0]), JSON.stringify(blocked[0]));
+	check("/todos: detail overlay reports blocked kind question with a message", isQuestion(blocked[1]), JSON.stringify(blocked[1]));
+}
+
 console.log(`\n==== ${pass} passed, ${fail} failed ====`);
 process.exit(fail ? 1 : 0);

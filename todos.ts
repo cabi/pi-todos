@@ -2084,6 +2084,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 						{
 							overlay: true,
 							overlayOptions: { width: "80%", maxHeight: "80%", anchor: "center" },
+							blocked: { kind: "question", message: "/todos: todo details — Enter works on it, Esc goes back" },
 						},
 					);
 
@@ -2258,6 +2259,9 @@ export default function todosExtension(pi: ExtensionAPI) {
 				};
 
 				return rootComponent;
+			},
+			{
+				blocked: { kind: "question", message: "/todos: pick a todo or press Esc to close" },
 			});
 
 			if (nextPrompt) {
