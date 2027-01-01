@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.1 (2027-01-01)
+
+Housekeeping after 1.4.0 — no behavior change, no agent-facing text
+change:
+
+- **The test suite removes its temp directories after a run.** It used
+  to leave five `mkdtemp` directories per run behind in `/tmp` (about a
+  hundred had piled up here). They are now tracked and removed in an exit
+  handler, on the success path and on an uncaught failure alike.
+- **Docs.** The copyright lines read 2026–2027, and NOTICE.md states the
+  real garbage-collection figure — todos closed more than 7 days (the
+  `gcDays` default), not 30.
+
+Still 118 tests, all passing against pi 1.12.0.
+
 ## 1.4.0 (2027-01-01)
 
 Adopts the extension API surface pi gained between 1.5 and 1.11. Older pi
