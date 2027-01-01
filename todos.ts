@@ -65,23 +65,30 @@ const DEFAULT_TODO_SETTINGS = {
 };
 const LOCK_TTL_MS = 30 * 60 * 1000;
 
-/** The canonical status set; toTodoStatus maps every legacy spelling onto one of these. */
-type TodoStatus = "open" | "in_progress" | "closed";
+/**
+ * The canonical status set; toTodoStatus maps every legacy spelling onto one of these. A plain
+ * `enum`, as pi's docs recommend: every provider accepts it (Gemini ignores `const` inside
+ * `anyOf`), and pi-schema's validation message lists every allowed status.
+ */
+const TodoStatusSchema = StringEnum(["open", "in_progress", "closed"] as const);
+type TodoStatus = Static<typeof TodoStatusSchema>;
 
-interface TodoFrontMatter {
-	id: string;
-	title: string;
-	tags: string[];
-	status: TodoStatus;
-	created_at: string;
-	updated_at?: string;
-	closed_at?: string;
-	assigned_to_session?: string;
-}
+// Each stored shape is one schema and its type follows from it (`Static`), so the file format,
+// `details` and `structuredContent` cannot disagree about a todo's fields.
+const TodoFrontMatterSchema = Type.Object({
+	id: Type.String(),
+	title: Type.String(),
+	tags: Type.Array(Type.String()),
+	status: TodoStatusSchema,
+	created_at: Type.String(),
+	updated_at: Type.Optional(Type.String()),
+	closed_at: Type.Optional(Type.String()),
+	assigned_to_session: Type.Optional(Type.String()),
+});
+type TodoFrontMatter = Static<typeof TodoFrontMatterSchema>;
 
-interface TodoRecord extends TodoFrontMatter {
-	body: string;
-}
+const TodoRecordSchema = Type.Object({ ...TodoFrontMatterSchema.properties, body: Type.String() });
+type TodoRecord = Static<typeof TodoRecordSchema>;
 
 interface LockInfo {
 	id: string;
@@ -107,23 +114,13 @@ type KeybindingMatcher = {
 	matches: (keyData: string, keybindingId: string) => boolean;
 };
 
+const TODO_ACTIONS = ["list", "list-all", "get", "create", "update", "append", "delete", "claim", "release"] as const;
+
 const TodoParams = Type.Object({
-	action: StringEnum([
-		"list",
-		"list-all",
-		"get",
-		"create",
-		"update",
-		"append",
-		"delete",
-		"claim",
-		"release",
-	] as const),
+	action: StringEnum(TODO_ACTIONS),
 	id: Type.Optional(Type.String({ description: "Todo id (TODO-xxxxxxxx)" })),
 	title: Type.Optional(Type.String()),
-	status: Type.Optional(
-		Type.Union([Type.Literal("open"), Type.Literal("in_progress"), Type.Literal("closed")]),
-	),
+	status: Type.Optional(TodoStatusSchema),
 	tags: Type.Optional(Type.Array(Type.String())),
 	body: Type.Optional(Type.String({ description: "markdown; update replaces, append adds" })),
 	force: Type.Optional(Type.Boolean({ description: "override another session's claim" })),
@@ -183,16 +180,7 @@ function prepareTodoArguments(args: unknown): Static<typeof TodoParams> {
 	return params as Static<typeof TodoParams>;
 }
 
-type TodoAction =
-	| "list"
-	| "list-all"
-	| "get"
-	| "create"
-	| "update"
-	| "append"
-	| "delete"
-	| "claim"
-	| "release";
+type TodoAction = Static<typeof TodoParams>["action"];
 
 type TodoOverlayAction = "back" | "work";
 
@@ -207,26 +195,20 @@ type TodoMenuAction =
 	| "copyText"
 	| "view";
 
-type TodoErrorKind =
-	| "id_required"
-	| "invalid_params"
-	| "invalid_id"
-	| "not_found"
-	| "locked"
-	| "conflict"
-	| "io";
+const TodoErrorSchema = Type.Object({
+	kind: StringEnum(["id_required", "invalid_params", "invalid_id", "not_found", "locked", "conflict", "io"] as const),
+	/** Raw id as the caller passed it, for id errors. */
+	id: Type.Optional(Type.String()),
+	/** Dynamic payload for locked/conflict/io: lock reason, conflict or io message. */
+	detail: Type.Optional(Type.String()),
+});
+type TodoErrorKind = Static<typeof TodoErrorSchema>["kind"];
 
 /**
  * Error as a value: the kind plus the payload needed to render it. Renderers own
  * all prose (renderTodoToolError / tuiTodoErrorMessage); the value carries none.
  */
-type TodoError = {
-	kind: TodoErrorKind;
-	/** Raw id as the caller passed it, for id errors. */
-	id?: string;
-	/** Dynamic payload for locked/conflict/io: lock reason, conflict or io message. */
-	detail?: string;
-};
+type TodoError = Static<typeof TodoErrorSchema>;
 
 type TodoErrorAction = "get" | "create" | "update" | "append" | "delete" | "claim" | "release";
 
@@ -238,6 +220,22 @@ type TodoToolDetails =
 			promoted?: { id: string; title: string };
 			error?: TodoError;
 		};
+
+/**
+ * What a programmatic caller (a codemode script, `ctx.executeTool`) receives in place of the
+ * text: the `details` object, declared so `api()` lookups show its shape. Successful results
+ * only. A failed call reports `isError` without structured content, because codemode hands a
+ * script the structured content of an `isError` result too and only a result without it rejects.
+ */
+const TodoOutputSchema = Type.Object({
+	action: StringEnum(TODO_ACTIONS),
+	todo: Type.Optional(TodoRecordSchema),
+	todos: Type.Optional(Type.Array(TodoFrontMatterSchema)),
+	currentSessionId: Type.Optional(Type.String()),
+	promoted: Type.Optional(Type.Object({ id: Type.String(), title: Type.String() })),
+});
+type TodoOutput = Static<typeof TodoOutputSchema>;
+
 function formatTodoId(id: string): string {
 	return `${TODO_ID_PREFIX}${id}`;
 }
@@ -1681,22 +1679,33 @@ function tuiTodoErrorMessage(err: TodoError): string {
 	}
 }
 
-/** Shape a successful action into a tool result: text plus structured details. */
+/**
+ * Shape a successful action into a tool result: text plus the structured details, which are also
+ * what a script receives (see TodoOutputSchema).
+ */
 function toolAnswer(
 	action: TodoErrorAction,
 	text: string,
 	extra: { todo?: TodoRecord; promoted?: { id: string; title: string } } = {},
 ) {
+	const details = { action, ...extra };
+	const structuredContent: TodoOutput = details;
 	return {
 		content: [{ type: "text" as const, text }],
-		details: { action, ...extra },
+		details,
+		structuredContent,
 	};
 }
-/** Shape an error value into a tool result: rendered text plus the value in details. */
+/**
+ * Shape an error value into a tool result: rendered text plus the value in details. `isError`
+ * marks the failure for the transcript and programmatic callers; there is no structured content,
+ * so a codemode script sees a rejection carrying the text.
+ */
 async function toolErrorResult(todosDir: string, action: TodoErrorAction, err: TodoError) {
 	return {
 		content: [{ type: "text" as const, text: await renderTodoToolError(todosDir, err) }],
 		details: { action, error: err },
+		isError: true,
 	};
 }
 
@@ -1743,6 +1752,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 			"File-backed todo list that persists across sessions and compaction. " +
 			"Create todos first for multi-step tasks; set status in_progress while working on an item, closed when done.",
 		parameters: TodoParams,
+		outputSchema: TodoOutputSchema,
 		prepareArguments: prepareTodoArguments,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -1755,18 +1765,30 @@ export default function todosExtension(pi: ExtensionAPI) {
 					const { assignedTodos, openTodos } = splitTodosByAssignment(todos);
 					const listedTodos = [...assignedTodos, ...openTodos];
 					const currentSessionId = ctx.sessionManager.getSessionId();
+					const structuredContent: TodoOutput = {
+						action: "list",
+						todos: listedTodos.map(frontMatterOf),
+						currentSessionId,
+					};
 					return {
 						content: [{ type: "text", text: serializeTodoListForAgent(listedTodos) }],
-						details: { action: "list", todos: listedTodos.map(frontMatterOf), currentSessionId },
+						details: structuredContent,
+						structuredContent,
 					};
 				}
 
 				case "list-all": {
 					const todos = await readStore(todosDir);
 					const currentSessionId = ctx.sessionManager.getSessionId();
+					const structuredContent: TodoOutput = {
+						action: "list-all",
+						todos: todos.map(frontMatterOf),
+						currentSessionId,
+					};
 					return {
 						content: [{ type: "text", text: serializeTodoListForAgent(todos) }],
-						details: { action: "list-all", todos: todos.map(frontMatterOf), currentSessionId },
+						details: structuredContent,
+						structuredContent,
 					};
 				}
 
@@ -1975,7 +1997,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 			}
 
 			let nextPrompt: string | null = null;
-let rootTui: TUI | null = null;
+			let rootTui: TUI | null = null;
 			const requestRootRender = (): void => {
 				rootTui?.requestRender();
 			};

@@ -79,9 +79,11 @@ The resolve → mutate → answer pipeline every tool action passes through
   writing. Single-flight promotion policy hangs off this gate
   (`closeWithPromotion`).
 - **Answer** (`toolAnswer` / `toolErrorResult`): assemble the
-  `{content, details}` tool result; errors travel as values in `details.error`
-  and are rendered per channel (living error text for the agent, one short
-  line for the TUI).
+  `{content, details}` tool result; `details` doubles as the structured
+  data a script receives in place of the text. Errors travel as values
+  in `details.error`, flagged as an error result (no structured data, so
+  a script sees a rejection), and are rendered per channel (living error
+  text for the agent, one short line for the TUI).
 
 Cases in `execute()` carry action logic only — no resolution, locking, or
 protocol ceremony.

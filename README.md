@@ -29,7 +29,7 @@ The refresh endpoint 500s when the grant expired more than 24h ago …
 | Survives context compaction | ✅ re-injection hook + files | replay from session log |
 | Multi-agent safe (two sessions, one repo) | ✅ claim/release + assignment | — |
 | Concurrent-write safety | ✅ pid locks w/ dead-lock stealing | — |
-| Self-cleaning | ✅ GC of closed > 30 days | — |
+| Self-cleaning | ✅ GC of closed todos after `gcDays` days (default 7) | — |
 | Keeps statuses current without model effort | ✅ auto-promotion on close | — |
 | Token cost per request | **lowest measured** (25–50% under npm field) | — |
 
@@ -37,7 +37,7 @@ Benchmarked against four npm todo extensions across 90+ real agent sessions — 
 
 ## Install
 
-Requires pi ≥ 1.3 and Node ≥ 18.
+Requires pi ≥ 1.3 and Node ≥ 18 (pi ≥ 1.8 itself requires Node ≥ 22.19). Verified against pi 1.12.0.
 
 ```bash
 pi install git:github.com/cabi/pi-todos
@@ -69,21 +69,21 @@ pi update pi-todos
 pi remove git:github.com/cabi/pi-todos
 ```
 
-After installing, just work normally. When a task has 3+ steps the model reaches for the `todos` tool on its own (measured 3/3 voluntary adoption, zero false positives on single-step tasks). Manage lists yourself any time with the `/todos` command.
+After installing, just work normally. When a task has 3+ steps the model reaches for the `todo` tool on its own (measured 3/3 voluntary adoption, zero false positives on single-step tasks). Manage lists yourself any time with the `/todos` command.
 
 ## The tool
 
-One tool, `todos`, with a compact action surface (IDs are stable `TODO-xxxxxxxx`):
+One tool, `todo`, with a compact action surface (IDs are stable `TODO-xxxxxxxx`):
 
 | action | example |
 |---|---|
-| `create` | `{ "action": "create", "title": "Fix token refresh", "description": "…", "tags": ["api"] }` |
+| `create` | `{ "action": "create", "title": "Fix token refresh", "body": "…", "tags": ["api"] }` |
 | `list` | `{ "action": "list" }` — one line per todo |
 | `get` | `{ "action": "get", "id": "TODO-523169a1" }` — full file |
-| `update` | `{ "action": "update", "id": "TODO-…", "status": "closed" }` — also title/description/tags |
+| `update` | `{ "action": "update", "id": "TODO-…", "status": "closed" }` — also title/body/tags |
 | `append` | `{ "action": "append", "id": "TODO-…", "body": "found second bug: …" }` |
-| `claim` / `release` | `{ "action": "claim", "id": "TODO-…", "session": true }` — multi-session ownership |
-| `close` | shorthand for `update → closed` |
+| `claim` / `release` | `{ "action": "claim", "id": "TODO-…" }` — multi-session ownership; `force: true` takes over another session's todo |
+| `close` / `reopen` | accepted aliases, normalized to `update` + `status` before validation |
 
 Statuses: `open` → `in_progress` → `closed` (legacy aliases are normalized on read).
 
@@ -91,16 +91,17 @@ Statuses: `open` → `in_progress` → `closed` (legacy aliases are normalized o
 
 **Compaction re-injection.** On `session_compact` the extension sends a one-line open-todos reminder, so long tasks never "forget" the list. Silent when nothing is open.
 
+**Results for scripts.** The tool declares an `outputSchema`, so codemode scripts and other extensions calling it through `ctx.executeTool` get the data (`{ action, todo?, todos?, promoted?, currentSessionId? }`) instead of the text — `api("todo")` shows the shape. A failed call (unknown id, closed todo, missing title, lock held elsewhere) is an error result: the transcript shows it as one, and a script's `await tools.todo(…)` rejects with the same message the agent reads.
 ## Storage & safety
 
 - `.pi/todos/*.md` — one file per todo: JSON header (id, title, tags, status, timestamps, assignment) + free Markdown body.
-- `.pi/todos/.lock` — write lock; held by a dead pid is stolen automatically, held by a live stale process only interactively (headless runs refuse, never corrupt).
-- On session start, todos closed > 30 days are garbage-collected (`closed_at`, falling back to `created_at`).
+- `.pi/todos/<id>.lock` — write lock; held by a dead pid is stolen automatically, held by a live stale process only interactively (headless runs refuse, never corrupt).
+- On session start, todos closed more than `gcDays` days ago are garbage-collected, aged from `closed_at` (falling back to `created_at`). `gcDays` defaults to 7; set it in `.pi/todos/settings.json`.
 - Files are plain Markdown: `git add .pi/todos` if you want todo history in the repo.
 
 ## Tests
 
-52 unit tests (mock-pi harness driving the real `execute()`, including parallel-close races and lock stealing):
+100 unit tests (mock-pi harness driving the real `execute()`: lifecycle, parallel-close races, lock stealing, and the result contract — structured data for scripts, failures as error results):
 
 ```bash
 npm test        # or: node test/todos.test.mjs
@@ -130,9 +131,9 @@ Findings:
 
 ## Compatibility
 
-- pi ≥ 1.3 (extension API: `registerTool`, `registerCommand`, `session_start` / `session_compact` hooks)
-- Node ≥ 18, no runtime dependencies
-- Works headless (`-a`) and interactive (TUI `/todos` browser)
+- pi ≥ 1.3 (extension API: `registerTool`, `registerCommand`, `session_start` / `session_compact` hooks); verified against pi 1.12.0
+- Node ≥ 18, no runtime dependencies (pi ≥ 1.8 itself requires Node ≥ 22.19)
+- Works headless (`pi -p`) and interactive (TUI `/todos` browser)
 
 ## Credits & License
 
@@ -150,7 +151,7 @@ Changes in this fork, developed measurement-first across seven generations
 - `session_compact` re-injection of open todos (no more post-compaction forgetting)
 - session `claim`/`release` assignment for multi-agent work
 - pid-based write locking with dead-lock stealing (headless-safe)
-- garbage collection of todos closed > 30 days (`created_at`/`updated_at`/`closed_at` timestamps)
+- garbage collection of todos closed after `gcDays` days (default 7; aged by `created_at`/`updated_at`/`closed_at`)
 - single-flight auto-promotion: closing a todo promotes the next open one to `in_progress`
 
 Modifications © 2026 cabi. See [NOTICE.md](NOTICE.md).

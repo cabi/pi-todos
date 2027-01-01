@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.3.2 (2027-01-01)
+
+- **Verified against pi 1.12.0** (newest release; 1.8.0 was the last
+  checked). 1.12.0 changes nothing extension-facing over 1.11.0, and every
+  breaking change in 1.5.0 → 1.10.0 (`render()` returning
+  `readonly string[]`, TypeBox-based argument validation,
+  `getShellConfig()`, `SessionManager.open`, removed telemetry settings,
+  codemode `reachesTools`) passes this extension by; an `@deprecated`
+  audit of the 1.12.0 type surface finds nothing it uses. Loaded through
+  pi's own extension loader, the `todo` tool, `/todos` and the
+  `session_start` / `session_compact` handlers register cleanly in
+  headless and interactive runs.
+- **Tool results carry structured data.** The `todo` tool declares an
+  `outputSchema`, and successful calls return the same
+  `{ action, todo?, todos?, promoted?, currentSessionId? }` object as
+  `details` and `structuredContent`, so codemode scripts and extensions
+  calling it through `ctx.executeTool` get data instead of prose (pi ≥
+  0.99.0; `api("todo")` shows the shape). A failed call (unknown id,
+  closed todo, missing title, lock held elsewhere) is an error result
+  (`isError: true`, no structured data): the transcript shows it as one,
+  and a script's `await tools.todo(…)` rejects with the message the agent
+  reads.
+- **README and glossary catch up.** The tool is `todo` (the README said
+  `todos`); `description` → `body` in the create/update examples; `claim`
+  with `force: true` takes over another session's todo; `close` /
+  `reopen` are aliases normalized before validation; `gcDays` defaults to
+  7 (not 30); the write lock lives at `.pi/todos/<id>.lock`; `pi -p` for
+  headless runs.
+- 100 unit tests (18 new: the result contract above), all passing against
+  pi 1.12.0.
+
 ## 1.3.1 (2026-12-06)
 
 - **Verified against pi 1.8.0** (newest release; 1.6.0 was the last checked).

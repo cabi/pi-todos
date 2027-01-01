@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Functionality tests for todos.ts (82 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion).
+// Functionality tests for todos.ts (100 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results).
 // Transpiles the extension with tsc, loads it with a mock pi, and drives the real tool execute(). Run: node test/todos.test.mjs
 import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -15,6 +15,8 @@ const SRC = process.env.TODOS_TS ?? new URL("../todos.ts", import.meta.url).path
 const work = fs.mkdtempSync("/tmp/todos-v5-");
 fs.symlinkSync(PI_NM, path.join(work, "node_modules"), "dir");
 fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ type: "module" }));
+// Resolved like the extension's own imports (through the symlinked pi release): the validator for outputSchema.
+fs.writeFileSync(path.join(work, "value.mjs"), 'export { Value } from "typebox/value";\n');
 fs.copyFileSync(SRC, path.join(work, "todos.ts"));
 execSync(`${TSC} ${path.join(work, "todos.ts")} --outDir ${work}/ext --target es2022 --module esnext --moduleResolution bundler --skipLibCheck --noCheck`, {
 	stdio: "pipe",
@@ -53,8 +55,11 @@ const makeCtx = (over = {}) => ({
 });
 const todosDir = path.join(ws, ".pi", "todos");
 
+// Every result the suite produces is kept, so #13 can hold all of them to the result contract.
+const results = [];
 async function call(params, ctx = makeCtx()) {
 	const res = await tool.execute("c1", params, undefined, undefined, ctx);
+	results.push(res);
 	const text = res.content?.[0]?.text ?? "";
 	return { text, res };
 }
@@ -523,6 +528,82 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 
 	// the body is still reachable where it belongs: a single read
 	check("door: body still reaches single reads", (await call({ action: "get", id: real })).text.includes("the body text"));
+}
+// ---------- #13 structured results: scripts get the data, failures reject ----------
+// codemode hands a script `structuredContent` when the tool declares an outputSchema (even for an
+// isError result that carries one) and rejects only a call whose result has none — so successes
+// travel as the details object, and failures as isError without structured content.
+{
+	const { Value } = await import(pathToFileURL(path.join(work, "value.mjs")).href);
+	const why = (res) => {
+		if (!tool.outputSchema) return "no outputSchema";
+		const errors = [...Value.Errors(tool.outputSchema, res.structuredContent)].map((e) => `${e.path} ${e.message}`);
+		return JSON.stringify({ isError: res.isError, same: res.structuredContent === res.details, errors });
+	};
+	// every key a script receives is one outputSchema declares
+	const declared = (res) => Object.keys(res.structuredContent ?? {}).every((k) => k in tool.outputSchema.properties);
+	const keeps = (res) =>
+		res.details?.error
+			? res.isError === true && res.structuredContent === undefined
+			: !res.isError && res.structuredContent === res.details && declared(res) && Value.Check(tool.outputSchema, res.structuredContent);
+
+	fs.rmSync(todosDir, { recursive: true, force: true });
+	const first = idFromSummary((await call({ action: "create", title: "structured first", tags: ["s"] })).text);
+	const second = idFromSummary((await call({ action: "create", title: "structured second" })).text);
+
+	check(
+		"output: tool declares an outputSchema with just the action required",
+		tool.outputSchema?.type === "object" && tool.outputSchema?.required?.join() === "action",
+		JSON.stringify(tool.outputSchema?.required),
+	);
+	const happy = [
+		["get", { action: "get", id: first }],
+		["list", { action: "list" }],
+		["list-all", { action: "list-all" }],
+		["create", { action: "create", title: "structured third" }],
+		["update", { action: "update", id: first, status: "in_progress" }],
+		["append", { action: "append", id: second, body: "more" }],
+		["claim", { action: "claim", id: second }],
+		["release", { action: "release", id: second }],
+	];
+	for (const [label, params] of happy) {
+		const res = (await call(params)).res;
+		check(`output: ${label} → structuredContent is the details object and matches outputSchema`, keeps(res), why(res));
+	}
+
+	// closing the in_progress todo promotes the earliest open one; the promotion travels with it
+	const closed = (await call({ action: "update", id: first, status: "closed" })).res;
+	check(
+		"output: a promoting close carries the promotion",
+		keeps(closed) && closed.structuredContent?.promoted?.id === second,
+		why(closed) + JSON.stringify(closed.structuredContent?.promoted),
+	);
+	const deleted = (await call({ action: "delete", id: second })).res;
+	check("output: delete → structuredContent is the details object and matches outputSchema", keeps(deleted), why(deleted));
+
+	const sad = [
+		["id_required", { action: "claim" }],
+		["invalid_params", { action: "create" }],
+		["invalid_id", { action: "get", id: "zzzz99zz" }],
+		["not_found", { action: "get", id: "deadbeef" }],
+		["not_found", { action: "update", id: "deadbeef", title: "x" }],
+	];
+	for (const [kind, params] of sad) {
+		const res = (await call(params)).res;
+		check(`output: ${kind} → isError, value kept in details, no structuredContent`, res.details?.error?.kind === kind && keeps(res), why(res));
+	}
+	check(
+		"output: an error result keeps its agent-facing text",
+		(await call({ action: "get", id: "deadbeef" })).text.startsWith("Error: todo TODO-deadbeef not found"),
+	);
+
+	// and so does everything the suite produced before this section
+	const broken = results.filter((res) => !keeps(res));
+	check(
+		`output: all ${results.length} results this suite produced keep the contract`,
+		broken.length === 0,
+		broken[0] ? why(broken[0]) + JSON.stringify(broken[0].details) : "",
+	);
 }
 console.log(`\n==== ${pass} passed, ${fail} failed ====`);
 process.exit(fail ? 1 : 0);
