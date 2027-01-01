@@ -104,7 +104,8 @@ Statuses: `open` → `in_progress` → `closed` (legacy aliases are normalized o
 100 unit tests (mock-pi harness driving the real `execute()`: lifecycle, parallel-close races, lock stealing, and the result contract — structured data for scripts, failures as error results):
 
 ```bash
-npm test        # or: node test/todos.test.mjs
+npm install       # once: pulls the TypeScript the type check runs with
+npm test          # or: node test/todos.test.mjs
 ```
 
 ## Benchmark

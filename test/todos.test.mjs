@@ -7,8 +7,8 @@ import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 
-import { piNodeModules } from "./pi-release.mjs";
-const TSC = process.env.TSC_BIN ?? "tsc";
+import { piNodeModules, tscBin } from "./pi-release.mjs";
+const TSC = tscBin();
 const PI_NM = process.env.PI_NM ?? piNodeModules();
 const SRC = process.env.TODOS_TS ?? new URL("../todos.ts", import.meta.url).pathname;
 
@@ -18,7 +18,7 @@ fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ type: "module
 // Resolved like the extension's own imports (through the symlinked pi release): the validator for outputSchema.
 fs.writeFileSync(path.join(work, "value.mjs"), 'export { Value } from "typebox/value";\n');
 fs.copyFileSync(SRC, path.join(work, "todos.ts"));
-execSync(`${TSC} ${path.join(work, "todos.ts")} --outDir ${work}/ext --target es2022 --module esnext --moduleResolution bundler --skipLibCheck --noCheck`, {
+execSync(`"${TSC}" ${path.join(work, "todos.ts")} --outDir ${work}/ext --target es2022 --module esnext --moduleResolution bundler --skipLibCheck --noCheck`, {
 	stdio: "pipe",
 });
 const mod = await import(pathToFileURL(path.join(work, "ext", "todos.js")).href);

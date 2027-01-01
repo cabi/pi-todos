@@ -17,3 +17,13 @@ export function piNodeModules() {
 		.pop();
 	return path.join(releasesDir, latest ?? "1.4.0", "node_modules");
 }
+
+// The TypeScript the type check and the test transpile run with: TSC_BIN
+// overrides, else the devDependency installed in this repo (one `npm install`
+// is then enough, with or without `npm run`), else whatever `tsc` is on PATH.
+export function tscBin() {
+	const local = new URL("../node_modules/.bin/tsc", import.meta.url).pathname;
+	if (process.env.TSC_BIN) return process.env.TSC_BIN;
+	if (fs.existsSync(local)) return local;
+	return "tsc";
+}

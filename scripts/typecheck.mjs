@@ -5,9 +5,9 @@
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { piNodeModules } from "../test/pi-release.mjs";
+import { piNodeModules, tscBin } from "../test/pi-release.mjs";
 
-const TSC = process.env.TSC_BIN ?? "tsc";
+const TSC = tscBin();
 const PI_NM = process.env.PI_NM ?? piNodeModules();
 const SRC = process.env.TODOS_TS ?? new URL("../todos.ts", import.meta.url).pathname;
 
@@ -45,7 +45,7 @@ fs.writeFileSync(
 );
 
 try {
-	execSync(`${TSC} -p ${path.join(work, "tsconfig.json")}`, { stdio: "inherit", cwd: work });
+	execSync(`"${TSC}" -p ${path.join(work, "tsconfig.json")}`, { stdio: "inherit", cwd: work });
 	console.log(`typecheck: OK — ${SRC} against ${PI_NM}`);
 } catch {
 	process.exitCode = 1;

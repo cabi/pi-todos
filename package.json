@@ -53,6 +53,9 @@
 			"optional": true
 		}
 	},
+	"devDependencies": {
+		"typescript": "^5.9.0"
+	},
 	"author": "cabi",
 	"contributors": "Armin Ronacher \u2014 original todos extension (https://github.com/mitsuhiko/agent-stuff)"
 }
