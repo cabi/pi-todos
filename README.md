@@ -101,7 +101,7 @@ Statuses: `open` → `in_progress` → `closed` (legacy aliases are normalized o
 
 ## Tests
 
-103 unit tests (mock-pi harness driving the real `execute()` and the `/todos` command: lifecycle, parallel-close races, lock stealing, the result contract — structured data for scripts, failures as error results — and the dialogs' blocked status):
+107 unit tests (mock-pi harness driving the real `execute()` and the `/todos` command: lifecycle, parallel-close races, lock stealing, the result contract — structured data for scripts, failures as error results — the dialogs' blocked status and the footer status):
 
 ```bash
 npm install       # once: pulls the TypeScript the type check runs with

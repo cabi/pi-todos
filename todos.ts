@@ -1331,6 +1331,15 @@ function formatTodoList(todos: TodoFrontMatter[]): string {
 	return lines.join("\n");
 }
 
+// One footer line (ctx.ui.setStatus) for the open work in the `list` view; undefined clears it.
+function formatTodoStatus(todos: TodoFrontMatter[]): string | undefined {
+	const { assignedTodos, openTodos } = splitTodosByAssignment(todos);
+	const open = assignedTodos.length + openTodos.length;
+	if (!open) return undefined;
+	const inProgress = [...assignedTodos, ...openTodos].filter((t) => t.status === "in_progress").length;
+	return inProgress ? `todos: ${open} open · ${inProgress} in progress` : `todos: ${open} open`;
+}
+
 function serializeTodoForAgent(todo: TodoRecord): string {
 	const payload = { ...todo, id: formatTodoId(todo.id), status: todo.status };
 	return JSON.stringify(payload, null, 2);
@@ -1710,11 +1719,22 @@ async function toolErrorResult(todosDir: string, action: TodoErrorAction, err: T
 }
 
 export default function todosExtension(pi: ExtensionAPI) {
+	const refreshStatus = async (ctx: ExtensionContext): Promise<void> => {
+		const todos = await readStore(getTodosDir(ctx.cwd));
+		ctx.ui.setStatus("todos", formatTodoStatus(todos));
+	};
+
 	pi.on("session_start", async (_event, ctx) => {
 		const todosDir = getTodosDir(ctx.cwd);
 		await ensureTodosDir(todosDir);
 		const settings = await readTodoSettings(todosDir);
 		await garbageCollectTodos(todosDir, settings);
+		await refreshStatus(ctx);
+	});
+
+	// The footer follows the tool: every todo call may have changed the list (also nested calls).
+	pi.on("tool_result", async (event, ctx) => {
+		if ("toolName" in event && event.toolName === "todo") await refreshStatus(ctx);
 	});
 
 	// After compaction the in-conversation todo state is gone; re-inject the open todos
@@ -2091,6 +2111,12 @@ export default function todosExtension(pi: ExtensionAPI) {
 					return action ?? "back";
 				};
 
+				const refreshList = async (): Promise<void> => {
+					const updatedTodos = await readStore(todosDir);
+					selector?.setTodos(updatedTodos);
+					ctx.ui.setStatus("todos", formatTodoStatus(updatedTodos));
+				};
+
 				const applyTodoAction = async (
 					record: TodoRecord,
 					action: TodoMenuAction,
@@ -2125,8 +2151,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 							ctx.ui.notify(tuiTodoErrorMessage(result), "error");
 							return "stay";
 						}
-						const updatedTodos = await readStore(todosDir);
-						selector?.setTodos(updatedTodos);
+						await refreshList();
 						ctx.ui.notify(`Released todo ${formatTodoId(record.id)}`, "info");
 						return "stay";
 					}
@@ -2137,8 +2162,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 							ctx.ui.notify(tuiTodoErrorMessage(result), "error");
 							return "stay";
 						}
-						const updatedTodos = await readStore(todosDir);
-						selector?.setTodos(updatedTodos);
+						await refreshList();
 						ctx.ui.notify(`Deleted todo ${formatTodoId(record.id)}`, "info");
 						return "stay";
 					}
@@ -2150,8 +2174,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 						return "stay";
 					}
 
-					const updatedTodos = await readStore(todosDir);
-					selector?.setTodos(updatedTodos);
+					await refreshList();
 					ctx.ui.notify(
 						`${action === "close" ? "Closed" : "Reopened"} todo ${formatTodoId(record.id)}`,
 						"info",

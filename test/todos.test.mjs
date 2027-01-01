@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Functionality tests for todos.ts (103 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status).
+// Functionality tests for todos.ts (107 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status, footer status).
 // Transpiles the extension with tsc, loads it with a mock pi, and drives the real tool execute(). Run: node test/todos.test.mjs
 import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -153,7 +153,7 @@ console.log("\n== #8 GC: closed_at is the reference, created_at only as legacy f
 	mk("bbbb2222", { id: "bbbb2222", title: "old but freshly closed", tags: [], status: "closed", created_at: days(8), closed_at: days(0.003) });
 	mk("cccc3333", { id: "cccc3333", title: "legacy closed (no closed_at)", tags: [], status: "closed", created_at: days(8) });
 	mk("dddd4444", { id: "dddd4444", title: "old but open", tags: [], status: "open", created_at: days(8) });
-	await pi.handlers.session_start[0]({}, { cwd: gcDir });
+	await pi.handlers.session_start[0]({}, { cwd: gcDir, ui: { setStatus() {} } });
 	const left = fs.readdirSync(tDir).filter((f) => f.endsWith(".md")).sort();
 	check("GC deletes closed 8d ago (closed_at 8d)", !left.includes("aaaa1111.md"), left.join(","));
 	check("GC KEEPS closed created 8d ago but closed now (the #8 fix)", left.includes("bbbb2222.md"), left.join(","));
@@ -495,7 +495,7 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 		path.join(gcTodos, "bbbb0001.md"),
 		`${JSON.stringify({ id: "bbbb0001", title: "legacy completed", tags: [], status: "completed", created_at: days(8) }, null, 2)}\n\nbody\n`,
 	);
-	await pi.handlers.session_start[0]({}, { cwd: gcDir });
+	await pi.handlers.session_start[0]({}, { cwd: gcDir, ui: { setStatus() {} } });
 	check("GC collects a legacy completed todo", !fs.existsSync(path.join(gcTodos, "bbbb0001.md")));
 }
 // ---------- #12 store door: one read, so listing and GC cannot disagree ----------
@@ -520,7 +520,7 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 	);
 
 	// GC goes through the same door: same skip, same tolerance
-	await pi.handlers.session_start[0]({}, { cwd: ws });
+	await pi.handlers.session_start[0]({}, { cwd: ws, ui: { setStatus() {} } });
 	check(
 		"door: GC skips the same entry and keeps the store intact",
 		fs.existsSync(path.join(todosDir, `${real}.md`)) && fs.existsSync(path.join(todosDir, "cccccccc.md")),
@@ -605,9 +605,9 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 		broken[0] ? why(broken[0]) + JSON.stringify(broken[0].details) : "",
 	);
 }
-// ---------- #14 /todos dialogs: both custom() calls report a blocked "question" (OSC 7501) ----------
-{
-	// Real theme + keybindings from the pi release, as pi's ui.custom host hands them in.
+// ---------- /todos driver: the real command handler on pi's own theme and keybindings ----------
+// Captures every component pi's ui.custom host would receive; the dialogs stay open (done() is never called).
+async function openTodosUi(ctx) {
 	const fromPi = (rel) => import(pathToFileURL(path.join(PI_NM, rel)).href);
 	const { theme, initTheme } = await fromPi("@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 	try {
@@ -620,14 +620,14 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 		confirm: async () => true,
 		notify: () => {},
 		setEditorText: () => {},
+		...ctx.ui,
 		custom: (factory, options) =>
 			new Promise((resolve) => {
 				const tui = { requestRender() {}, terminal: { rows: 24, columns: 80 } };
 				captured.push({ comp: factory(tui, theme, keybindings, resolve), options });
 			}),
 	};
-	const cmd = pi.commands.find((c) => c.name === "todos").def;
-	void cmd.handler("", makeCtx({ hasUI: true, ui })); // stays open: done() is never called here
+	void pi.commands.find((c) => c.name === "todos").def.handler("", { ...ctx, hasUI: true, ui });
 	const waitFor = async (n) => {
 		for (let i = 0; i < 100 && captured.length < n; i++) await sleep(10);
 	};
@@ -637,13 +637,50 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 		await sleep(20); // the swap behind the root component is one async file read away
 	};
 	await waitFor(1); // the handler lists the store before it opens the selector
+	return { captured, press, waitFor };
+}
+
+// ---------- #14 /todos dialogs: both custom() calls report a blocked "question" (OSC 7501) ----------
+{
+	const { captured, press, waitFor } = await openTodosUi(makeCtx());
 	await press("\r"); // selector → action menu, swapped in behind the same root component
 	await press("\r"); // action menu, first option "view" → detail overlay, the second custom() call
+	await waitFor(2);
 	check("/todos: selector and detail overlay both opened", captured.length === 2, `${captured.length} custom() call(s)`);
 	const blocked = captured.map((c) => c.options?.blocked);
 	const isQuestion = (b) => b?.kind === "question" && typeof b?.message === "string" && b.message.length > 0;
 	check("/todos: selector reports blocked kind question with a message", isQuestion(blocked[0]), JSON.stringify(blocked[0]));
 	check("/todos: detail overlay reports blocked kind question with a message", isQuestion(blocked[1]), JSON.stringify(blocked[1]));
+}
+
+// ---------- #15 footer status: ctx.ui.setStatus("todos", …) follows the tool, /todos and session start ----------
+{
+	const statuses = [];
+	const ctx = makeCtx({ ui: { setStatus: (key, text) => statuses.push([key, text]) } });
+	const fire = (ev, event = {}) => Promise.all((pi.handlers[ev] ?? []).map((h) => h(event, ctx)));
+	// What the footer must say, derived from the `list` view's own structured data.
+	const expected = async () => {
+		const todos = (await call({ action: "list" }, ctx)).res.structuredContent.todos;
+		const inProgress = todos.filter((t) => t.status === "in_progress").length;
+		return inProgress ? `todos: ${todos.length} open · ${inProgress} in progress` : `todos: ${todos.length} open`;
+	};
+	statuses.length = 0;
+	await fire("tool_result", { type: "tool_result", toolName: "read" });
+	check("status: another tool's result leaves the footer alone", statuses.length === 0);
+	await fire("tool_result", { type: "tool_result", toolName: "todo" });
+	check("status: a todo result refreshes the footer", statuses.length === 1 && statuses[0][0] === "todos" && statuses[0][1] === (await expected()), JSON.stringify(statuses));
+	await fire("session_start", { type: "session_start", reason: "startup" });
+	check("status: session start sets it too", statuses.length === 2 && statuses[1][1] === statuses[0][1], JSON.stringify(statuses));
+
+	// Closing a todo in /todos goes through the same door; the footer must match the list view afterwards.
+	await call({ action: "create", title: "zzq footer probe" }, ctx);
+	const { press } = await openTodosUi(ctx);
+	for (const ch of "zzq") await press(ch); // narrows the selector to the probe todo
+	await press("\r"); // → its action menu
+	for (let i = 0; i < 3; i++) await press("\x1b[B"); // down to "close" (view, work, refine, close)
+	await press("\r");
+	await sleep(40);
+	check("status: /todos closing a todo updates the footer", statuses.length === 3 && statuses[2][1] === (await expected()), JSON.stringify(statuses));
 }
 
 console.log(`\n==== ${pass} passed, ${fail} failed ====`);
