@@ -12,7 +12,17 @@ const TSC = tscBin();
 const PI_NM = process.env.PI_NM ?? piNodeModules();
 const SRC = process.env.TODOS_TS ?? new URL("../todos.ts", import.meta.url).pathname;
 
-const work = fs.mkdtempSync("/tmp/todos-v5-");
+// Temp dirs of this run, removed on exit — success or failure — so repeated runs leave nothing behind.
+const tempDirs = [];
+process.on("exit", () => {
+	for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+const tempDir = (prefix) => {
+	const dir = fs.mkdtempSync(prefix);
+	tempDirs.push(dir);
+	return dir;
+};
+const work = tempDir("/tmp/todos-v5-");
 fs.symlinkSync(PI_NM, path.join(work, "node_modules"), "dir");
 fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ type: "module" }));
 // Resolved like the extension's own imports (through the symlinked pi release): the validator for outputSchema.
@@ -42,7 +52,7 @@ if (!tool) {
 	process.exit(1);
 }
 
-const ws = fs.mkdtempSync("/tmp/todos-ws-");
+const ws = tempDir("/tmp/todos-ws-");
 const makeCtx = (over = {}) => ({
 	cwd: ws,
 	hasUI: false,
@@ -144,7 +154,7 @@ console.log("\n== #8 timestamps: create/close/reopen/append/claim/release ==");
 
 console.log("\n== #8 GC: closed_at is the reference, created_at only as legacy fallback ==");
 {
-	const gcDir = fs.mkdtempSync("/tmp/todos-gc-");
+	const gcDir = tempDir("/tmp/todos-gc-");
 	const tDir = path.join(gcDir, ".pi", "todos");
 	fs.mkdirSync(tDir, { recursive: true });
 	const days = (n) => new Date(Date.now() - n * 86400000).toISOString();
@@ -488,7 +498,7 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 	check("unknown status heals on write", readTodo("aaaa0004").fm.status === "open", JSON.stringify(readTodo("aaaa0004").fm));
 
 	// GC: a legacy-closed todo is now collectible, aged by created_at
-	const gcDir = fs.mkdtempSync("/tmp/todos-gc-legacy-");
+	const gcDir = tempDir("/tmp/todos-gc-legacy-");
 	const gcTodos = path.join(gcDir, ".pi", "todos");
 	fs.mkdirSync(gcTodos, { recursive: true });
 	fs.writeFileSync(
@@ -689,7 +699,7 @@ check("annotations: destructiveHint is declared, readOnlyHint is not", tool.anno
 
 // ---------- #17 roster: before a run the agent is told the open todos — only when they are news to it ----------
 {
-	const rDir = fs.mkdtempSync("/tmp/todos-roster-");
+	const rDir = tempDir("/tmp/todos-roster-");
 	const ctx = { ...makeCtx(), cwd: rDir, ui: { setStatus() {} } };
 	const elsewhere = { ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => "another-session" } };
 	const fire = (ev, event = {}) => Promise.all((pi.handlers[ev] ?? []).map((h) => h(event, ctx)));
