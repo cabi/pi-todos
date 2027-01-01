@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Functionality tests for todos.ts (107 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status, footer status).
+// Functionality tests for todos.ts (108 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status, footer status, tool annotations).
 // Transpiles the extension with tsc, loads it with a mock pi, and drives the real tool execute(). Run: node test/todos.test.mjs
 import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -682,6 +682,9 @@ async function openTodosUi(ctx) {
 	await sleep(40);
 	check("status: /todos closing a todo updates the footer", statuses.length === 3 && statuses[2][1] === (await expected()), JSON.stringify(statuses));
 }
+
+// ---------- #16 tool annotations: declared destructive, so permission extensions can ask before delete/overwrite ----------
+check("annotations: destructiveHint is declared, readOnlyHint is not", tool.annotations?.destructiveHint === true && tool.annotations?.readOnlyHint !== true, JSON.stringify(tool.annotations));
 
 console.log(`\n==== ${pass} passed, ${fail} failed ====`);
 process.exit(fail ? 1 : 0);

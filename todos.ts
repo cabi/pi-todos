@@ -1774,6 +1774,8 @@ export default function todosExtension(pi: ExtensionAPI) {
 		parameters: TodoParams,
 		outputSchema: TodoOutputSchema,
 		prepareArguments: prepareTodoArguments,
+		// delete removes files and update overwrites them: a hint for permission extensions, which decide what to confirm.
+		annotations: { destructiveHint: true },
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const todosDir = getTodosDir(ctx.cwd);
