@@ -89,7 +89,7 @@ Statuses: `open` → `in_progress` → `closed` (legacy aliases are normalized o
 
 **Auto-promotion.** When a todo is closed and no open todo is `in_progress`, the next open todo is promoted automatically (under lock, skipping todos owned by other sessions): the tool result says `Promoted TODO-x → in_progress: <title>`. Parallel closes in one turn fire exactly one promotion — no races, no noise.
 
-**Compaction re-injection.** On `session_compact` the extension sends a one-line open-todos reminder, so long tasks never "forget" the list. Silent when nothing is open.
+**The open-todo roster.** Before every run the agent is told the open todos of the `list` view in a `todo-status` message — but only when they are news to it: at the start of a session, after `/todos` or another session changed the list. Its own `todo` calls don't count, so an unchanged list is never repeated. **Compaction re-injection** uses the same roster: on `session_compact` it goes back in, so long tasks never "forget" the list. Silent when nothing is open.
 
 **Results for scripts.** The tool declares an `outputSchema`, so codemode scripts and other extensions calling it through `ctx.executeTool` get the data (`{ action, todo?, todos?, promoted?, currentSessionId? }`) instead of the text — `api("todo")` shows the shape. A failed call (unknown id, closed todo, missing title, lock held elsewhere) is an error result: the transcript shows it as one, and a script's `await tools.todo(…)` rejects with the same message the agent reads.
 ## Storage & safety
@@ -101,7 +101,7 @@ Statuses: `open` → `in_progress` → `closed` (legacy aliases are normalized o
 
 ## Tests
 
-108 unit tests (mock-pi harness driving the real `execute()` and the `/todos` command: lifecycle, parallel-close races, lock stealing, the result contract — structured data for scripts, failures as error results — the dialogs' blocked status, the footer status and the tool annotation):
+118 unit tests (mock-pi harness driving the real `execute()` and the `/todos` command: lifecycle, parallel-close races, lock stealing, the result contract — structured data for scripts, failures as error results — the dialogs' blocked status, the footer status, the tool annotation and the change-gated roster):
 
 ```bash
 npm install       # once: pulls the TypeScript the type check runs with

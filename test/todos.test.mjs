@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Functionality tests for todos.ts (108 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status, footer status, tool annotations).
+// Functionality tests for todos.ts (118 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status, footer status, tool annotations, the change-gated roster).
 // Transpiles the extension with tsc, loads it with a mock pi, and drives the real tool execute(). Run: node test/todos.test.mjs
 import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -685,6 +685,67 @@ async function openTodosUi(ctx) {
 
 // ---------- #16 tool annotations: declared destructive, so permission extensions can ask before delete/overwrite ----------
 check("annotations: destructiveHint is declared, readOnlyHint is not", tool.annotations?.destructiveHint === true && tool.annotations?.readOnlyHint !== true, JSON.stringify(tool.annotations));
+
+
+// ---------- #17 roster: before a run the agent is told the open todos — only when they are news to it ----------
+{
+	const rDir = fs.mkdtempSync("/tmp/todos-roster-");
+	const ctx = { ...makeCtx(), cwd: rDir, ui: { setStatus() {} } };
+	const elsewhere = { ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => "another-session" } };
+	const fire = (ev, event = {}) => Promise.all((pi.handlers[ev] ?? []).map((h) => h(event, ctx)));
+	const nextRun = async () => (await fire("before_agent_start", { type: "before_agent_start" })).find((r) => r?.message)?.message;
+	const toolResult = () => fire("tool_result", { type: "tool_result", toolName: "todo" });
+	const sessionStart = (reason) => fire("session_start", { type: "session_start", reason });
+	const listed = (message) => (message?.content ?? "").split("\n").slice(1);
+
+	await sessionStart("startup");
+	check("roster: nothing open → nothing told", (await nextRun()) === undefined);
+	await call({ action: "create", title: "T17 first" }, elsewhere); // left over from an earlier session
+	await sessionStart("resume");
+	const first = await nextRun();
+	check(
+		"roster: a session that has not seen the list is told on its first run",
+		first?.customType === "todo-status" && first.display === true && listed(first).join("|") === first.details.todos.map((t) => `  TODO-${t.id} [open] T17 first`).join("|"),
+		JSON.stringify(first),
+	);
+	check("roster: an unchanged list is not told again", (await nextRun()) === undefined);
+	await call({ action: "create", title: "T17 second" }, ctx);
+	await toolResult(); // pi reports the agent's own call before the next run starts
+	check("roster: the agent's own todo call is not news", (await nextRun()) === undefined);
+	await call({ action: "create", title: "T17 from elsewhere" }, elsewhere);
+	const news = await nextRun();
+	check(
+		"roster: a change from outside the conversation is news",
+		listed(news).length === 3 && listed(news).some((l) => l.endsWith(" T17 from elsewhere")),
+		JSON.stringify(news),
+	);
+
+	// Closing a todo in /todos goes through the same list; the agent must hear about it on the next run.
+	await call({ action: "create", title: "zzr roster probe" }, elsewhere);
+	check("roster: …and the new todo is told on the next run", listed(await nextRun()).length === 4);
+	const { press } = await openTodosUi(ctx);
+	for (const ch of "zzr") await press(ch); // narrows the selector to the probe todo
+	await press("\r"); // → its action menu
+	for (let i = 0; i < 3; i++) await press("\x1b[B"); // down to "close" (view, work, refine, close)
+	await press("\r");
+	await sleep(40);
+	const afterUi = await nextRun();
+	check(
+		"roster: a change made in /todos is news",
+		listed(afterUi).length === 3 && !listed(afterUi).some((l) => l.includes("zzr roster probe")),
+		JSON.stringify(afterUi),
+	);
+	check("roster: …and then quiet again", (await nextRun()) === undefined);
+	await sessionStart("new");
+	check("roster: a new session is told again", (await nextRun()) !== undefined);
+	pi.messages.length = 0;
+	await fire("session_compact", { type: "session_compact" });
+	check(
+		"roster: compaction re-injects the same list",
+		pi.messages.length === 1 && pi.messages[0].content === afterUi.content,
+		JSON.stringify(pi.messages.map((m) => m.content)),
+	);
+}
 
 console.log(`\n==== ${pass} passed, ${fail} failed ====`);
 process.exit(fail ? 1 : 0);

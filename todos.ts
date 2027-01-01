@@ -1340,6 +1340,34 @@ function formatTodoStatus(todos: TodoFrontMatter[]): string | undefined {
 	return inProgress ? `todos: ${open} open · ${inProgress} in progress` : `todos: ${open} open`;
 }
 
+// The open todos of the `list` view as told to the agent. The lines double as the signature that
+// decides whether the agent has already seen exactly this roster.
+interface TodoRoster {
+	todos: TodoRecord[];
+	signature: string;
+}
+
+function buildTodoRoster(todos: TodoRecord[]): TodoRoster {
+	const { assignedTodos, openTodos } = splitTodosByAssignment(todos);
+	const open = [...assignedTodos, ...openTodos];
+	return {
+		todos: open,
+		signature: open.map((t) => `  ${formatTodoId(t.id)} [${t.status}] ${getTodoTitle(t)}`).join("\n"),
+	};
+}
+
+function todoRosterMessage(cwd: string, roster: TodoRoster) {
+	return {
+		customType: "todo-status",
+		content:
+			`Open todos (from ${getTodosDirLabel(cwd)}): keep tracking these — ` +
+			"set status in_progress when you start an item, closed when done.\n" +
+			roster.signature,
+		display: true,
+		details: { todos: roster.todos.map(frontMatterOf) },
+	};
+}
+
 function serializeTodoForAgent(todo: TodoRecord): string {
 	const payload = { ...todo, id: formatTodoId(todo.id), status: todo.status };
 	return JSON.stringify(payload, null, 2);
@@ -1719,12 +1747,18 @@ async function toolErrorResult(todosDir: string, action: TodoErrorAction, err: T
 }
 
 export default function todosExtension(pi: ExtensionAPI) {
-	const refreshStatus = async (ctx: ExtensionContext): Promise<void> => {
-		const todos = await readStore(getTodosDir(ctx.cwd));
-		ctx.ui.setStatus("todos", formatTodoStatus(todos));
+	// The open todos as the agent last saw them; null = it has not been told in this session yet.
+	let toldRoster: string | null = null;
+
+	// One read of the store feeds both the footer line and the roster.
+	const refreshStatus = async (ctx: ExtensionContext): Promise<TodoRoster> => {
+		const roster = buildTodoRoster(await readStore(getTodosDir(ctx.cwd)));
+		ctx.ui.setStatus("todos", formatTodoStatus(roster.todos));
+		return roster;
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
+		toldRoster = null; // started, switched or resumed: the new session's context holds no roster yet
 		const todosDir = getTodosDir(ctx.cwd);
 		await ensureTodosDir(todosDir);
 		const settings = await readTodoSettings(todosDir);
@@ -1733,30 +1767,32 @@ export default function todosExtension(pi: ExtensionAPI) {
 	});
 
 	// The footer follows the tool: every todo call may have changed the list (also nested calls).
+	// The agent saw its own call, so that change is not news for the roster.
 	pi.on("tool_result", async (event, ctx) => {
-		if ("toolName" in event && event.toolName === "todo") await refreshStatus(ctx);
+		if ("toolName" in event && event.toolName === "todo") {
+			const roster = await refreshStatus(ctx);
+			if (toldRoster !== null) toldRoster = roster.signature;
+		}
 	});
 
-	// After compaction the in-conversation todo state is gone; re-inject the open todos
-	// from disk so the agent keeps tracking them (file-based state survives, context does not).
+	// Before every run: tell the agent about the open todos unless it has already seen exactly these.
+	// A new or switched session, a change from /todos or from another session makes them news again.
+	pi.on("before_agent_start", async (_event, ctx) => {
+		const roster = await refreshStatus(ctx);
+		if (roster.signature === toldRoster) return;
+		toldRoster = roster.signature;
+		if (!roster.todos.length) return;
+		return { message: todoRosterMessage(ctx.cwd, roster) };
+	});
+
+	// After compaction the in-conversation todo state is gone; the roster goes back in so the agent
+	// keeps tracking it (file-based state survives, context does not).
 	pi.on("session_compact", async (_event, ctx) => {
 		try {
-			const todosDir = getTodosDir(ctx.cwd);
-			const todos = await readStore(todosDir);
-			const open = todos.filter((t) => !isTodoClosed(t.status));
-			if (!open.length) return;
-			const lines = open.map(
-				(t) => `  ${formatTodoId(t.id)} [${t.status}] ${getTodoTitle(t)}`,
-			);
-			pi.sendMessage({
-				customType: "todo-status",
-				content:
-					`Open todos (from ${getTodosDirLabel(ctx.cwd)}): keep tracking these — ` +
-					"set status in_progress when you start an item, closed when done.\n" +
-					lines.join("\n"),
-				display: true,
-				details: { todos: open.map(frontMatterOf) },
-			});
+			const roster = buildTodoRoster(await readStore(getTodosDir(ctx.cwd)));
+			if (!roster.todos.length) return;
+			toldRoster = roster.signature;
+			pi.sendMessage(todoRosterMessage(ctx.cwd, roster));
 		} catch {
 			// never block compaction on todo state
 		}
@@ -2117,6 +2153,7 @@ export default function todosExtension(pi: ExtensionAPI) {
 					const updatedTodos = await readStore(todosDir);
 					selector?.setTodos(updatedTodos);
 					ctx.ui.setStatus("todos", formatTodoStatus(updatedTodos));
+					toldRoster = null; // the user changed the list behind the agent's back: the roster is news again
 				};
 
 				const applyTodoAction = async (
