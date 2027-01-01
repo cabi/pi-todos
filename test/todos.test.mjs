@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Functionality tests for todos.ts (118 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status, footer status, tool annotations, the change-gated roster).
+// Functionality tests for todos.ts (128 tests: lifecycle, timestamps, GC, locks, compaction re-injection, v7 auto-promotion, structured results, /todos dialog status, footer status, tool annotations, the change-gated roster, /todos navigation).
 // Transpiles the extension with tsc, loads it with a mock pi, and drives the real tool execute(). Run: node test/todos.test.mjs
 import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { piNodeModules, tscBin } from "./pi-release.mjs";
 const TSC = tscBin();
 const PI_NM = process.env.PI_NM ?? piNodeModules();
+const fromPi = (rel) => import(pathToFileURL(path.join(PI_NM, rel)).href); // pi's compiled modules, by path under its node_modules
 const SRC = process.env.TODOS_TS ?? new URL("../todos.ts", import.meta.url).pathname;
 
 // Temp dirs of this run, removed on exit — success or failure — so repeated runs leave nothing behind.
@@ -171,12 +172,27 @@ console.log("\n== #8 GC: closed_at is the reference, created_at only as legacy f
 	check("GC never deletes open", left.includes("dddd4444.md"), left.join(","));
 }
 
+// A spare process whose pid stands in for a lock owner. The pid is valid as soon as spawn() returns, so the
+// suite waits for that rather than a fixed delay.
+const alive = (pid) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+const spareProcess = async () => {
+	const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1<<30)"], { stdio: "ignore" });
+	for (let i = 0; i < 100 && !alive(child.pid); i++) await sleep(10);
+	return child;
+};
+
 console.log("\n== #7 lock steal: dead owner pid, headless, FRESH lock ==");
 {
 	const { text: created } = await call({ action: "create", title: "T3 lock test" });
 	const id = idFromSummary(created);
-	const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1<<30)"], { stdio: "ignore" });
-	await sleep(300);
+	const child = await spareProcess();
 	const pid = child.pid;
 	const exited = new Promise((r) => child.on("close", r));
 	child.kill("SIGKILL");
@@ -196,8 +212,7 @@ console.log("\n== #7 lock: LIVE owner pid is respected (headless) ==");
 {
 	const { text: created } = await call({ action: "create", title: "T4 live lock" });
 	const id = idFromSummary(created);
-	const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1<<30)"], { stdio: "ignore" });
-	await sleep(300);
+	const child = await spareProcess();
 	fs.writeFileSync(
 		path.join(todosDir, `${id}.lock`),
 		JSON.stringify({ id, pid: child.pid, session: "busy-session.jsonl", created_at: new Date().toISOString() }),
@@ -616,9 +631,8 @@ console.log("\n== #9 living id errors: diagnose, suggest, roster, hint ==");
 	);
 }
 // ---------- /todos driver: the real command handler on pi's own theme and keybindings ----------
-// Captures every component pi's ui.custom host would receive; the dialogs stay open (done() is never called).
+// Captures every component pi's ui.custom host would receive; `done` is the handler's promise, resolved once the selector is closed.
 async function openTodosUi(ctx) {
-	const fromPi = (rel) => import(pathToFileURL(path.join(PI_NM, rel)).href);
 	const { theme, initTheme } = await fromPi("@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 	try {
 		initTheme();
@@ -631,24 +645,35 @@ async function openTodosUi(ctx) {
 		notify: () => {},
 		setEditorText: () => {},
 		...ctx.ui,
-		custom: (factory, options) =>
-			new Promise((resolve) => {
-				const tui = { requestRender() {}, terminal: { rows: 24, columns: 80 } };
-				captured.push({ comp: factory(tui, theme, keybindings, resolve), options });
-			}),
+		custom: (factory, options) => {
+			let resolveCustom = () => {};
+			const closed = new Promise((resolve) => (resolveCustom = resolve));
+			const tui = { requestRender() {}, terminal: { rows: 24, columns: 80 } };
+			captured.push({ comp: factory(tui, theme, keybindings, resolveCustom), options, closed });
+			return closed;
+		},
 	};
-	void pi.commands.find((c) => c.name === "todos").def.handler("", { ...ctx, hasUI: true, ui });
+	const done = pi.commands.find((c) => c.name === "todos").def.handler("", { ...ctx, hasUI: true, ui });
 	const waitFor = async (n) => {
 		for (let i = 0; i < 100 && captured.length < n; i++) await sleep(10);
 	};
+	// A press delivers the key and yields briefly: the plugin's follow-ups after a dialog closes are microtasks
+	// (the overlay re-activates the menu two hops after done()). A swap that follows a file read is awaited with until().
 	const press = async (data) => {
 		captured.at(-1).comp.render(80);
 		captured.at(-1).comp.handleInput(data);
-		await sleep(20); // the swap behind the root component is one async file read away
+		await sleep(20);
+	};
+	const until = async (cond) => {
+		for (let i = 0; i < 100 && !cond(); i++) await sleep(10);
+		return cond();
 	};
 	await waitFor(1); // the handler lists the store before it opens the selector
-	return { captured, press, waitFor };
+	return { captured, press, waitFor, until, done };
 }
+
+// Fires a pi event the way the runner does: every registered handler, awaited together.
+const fireEvent = (ev, event, ctx) => Promise.all((pi.handlers[ev] ?? []).map((h) => h(event, ctx)));
 
 // ---------- #14 /todos dialogs: both custom() calls report a blocked "question" (OSC 7501) ----------
 {
@@ -667,7 +692,7 @@ async function openTodosUi(ctx) {
 {
 	const statuses = [];
 	const ctx = makeCtx({ ui: { setStatus: (key, text) => statuses.push([key, text]) } });
-	const fire = (ev, event = {}) => Promise.all((pi.handlers[ev] ?? []).map((h) => h(event, ctx)));
+	const fire = (ev, event = {}) => fireEvent(ev, event, ctx);
 	// What the footer must say, derived from the `list` view's own structured data.
 	const expected = async () => {
 		const todos = (await call({ action: "list" }, ctx)).res.structuredContent.todos;
@@ -684,12 +709,13 @@ async function openTodosUi(ctx) {
 
 	// Closing a todo in /todos goes through the same door; the footer must match the list view afterwards.
 	await call({ action: "create", title: "zzq footer probe" }, ctx);
-	const { press } = await openTodosUi(ctx);
+	const { captured, press, until } = await openTodosUi(ctx);
 	for (const ch of "zzq") await press(ch); // narrows the selector to the probe todo
 	await press("\r"); // → its action menu
+	await until(() => captured[0].comp.render(80).join("\n").includes("Actions for"));
 	for (let i = 0; i < 3; i++) await press("\x1b[B"); // down to "close" (view, work, refine, close)
 	await press("\r");
-	await sleep(40);
+	await until(() => statuses.length === 3); // the footer follows the list refresh after the action
 	check("status: /todos closing a todo updates the footer", statuses.length === 3 && statuses[2][1] === (await expected()), JSON.stringify(statuses));
 }
 
@@ -702,7 +728,7 @@ check("annotations: destructiveHint is declared, readOnlyHint is not", tool.anno
 	const rDir = tempDir("/tmp/todos-roster-");
 	const ctx = { ...makeCtx(), cwd: rDir, ui: { setStatus() {} } };
 	const elsewhere = { ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => "another-session" } };
-	const fire = (ev, event = {}) => Promise.all((pi.handlers[ev] ?? []).map((h) => h(event, ctx)));
+	const fire = (ev, event = {}) => fireEvent(ev, event, ctx);
 	const nextRun = async () => (await fire("before_agent_start", { type: "before_agent_start" })).find((r) => r?.message)?.message;
 	const toolResult = () => fire("tool_result", { type: "tool_result", toolName: "todo" });
 	const sessionStart = (reason) => fire("session_start", { type: "session_start", reason });
@@ -733,12 +759,13 @@ check("annotations: destructiveHint is declared, readOnlyHint is not", tool.anno
 	// Closing a todo in /todos goes through the same list; the agent must hear about it on the next run.
 	await call({ action: "create", title: "zzr roster probe" }, elsewhere);
 	check("roster: …and the new todo is told on the next run", listed(await nextRun()).length === 4);
-	const { press } = await openTodosUi(ctx);
+	const { captured, press, until } = await openTodosUi(ctx);
 	for (const ch of "zzr") await press(ch); // narrows the selector to the probe todo
 	await press("\r"); // → its action menu
+	await until(() => captured[0].comp.render(80).join("\n").includes("Actions for"));
 	for (let i = 0; i < 3; i++) await press("\x1b[B"); // down to "close" (view, work, refine, close)
 	await press("\r");
-	await sleep(40);
+	await until(() => captured[0].comp.render(80).some((line) => line.includes("zzr roster probe") && line.includes("(closed)"))); // the list refresh after the action keeps the row, dimmed
 	const afterUi = await nextRun();
 	check(
 		"roster: a change made in /todos is news",
@@ -755,6 +782,59 @@ check("annotations: destructiveHint is declared, readOnlyHint is not", tool.anno
 		pi.messages.length === 1 && pi.messages[0].content === afterUi.content,
 		JSON.stringify(pi.messages.map((m) => m.content)),
 	);
+}
+
+// ---------- #18 /todos navigation: render cache (the pi-tui ≥ 1.6 readonly contract), filter, detail scrolling, the Esc chain ----------
+// Ported from the audit probe: the only automated checks of the dialogs' own navigation and rendering.
+{
+	const { visibleWidth } = await fromPi("@earendil-works/pi-tui/dist/index.js");
+	const navDir = tempDir("/tmp/todos-nav-");
+	const ctx = { ...makeCtx(), cwd: navDir, ui: { setStatus() {} } };
+	// Three todos; the long body gives the detail overlay something to scroll.
+	for (const title of ["alpha nav", "beta nav with a rather long title that should wrap or truncate", "gamma nav"])
+		await call({ action: "create", title, body: "Line one\n\nLine two\n\n" + "filler\n".repeat(60) }, ctx);
+	const { captured, press, until, done } = await openTodosUi(ctx);
+	const root = captured[0].comp; // the plugin's wrapper; selector → action menu swap behind it
+	const text = (comp) => (comp ? comp.render(80).join("\n") : "");
+	const fits = (comp) => [80, 40].every((w) => comp.render(w).every((l) => typeof l === "string" && visibleWidth(l) <= w));
+
+	// pi-tui ≥ 1.6: a Container hands out its cached (readonly) lines while unchanged — the wrapper passes them on untouched.
+	const r1 = root.render(80);
+	check("nav: an unchanged selector renders the same cached lines, and they fit the width", root.render(80) === r1 && fits(root));
+	const height0 = r1.length;
+	for (const ch of "gam") await press(ch); // → "gamma nav" only
+	check("nav: typing rebuilds the list — a new, narrowed array", root.render(80) !== r1 && root.render(80).length < height0, `${root.render(80).length} vs ${height0} lines`);
+	for (let i = 0; i < 3; i++) await press("\x7f");
+	check("nav: Backspace restores the full list", root.render(80).length === height0);
+
+	await press("\r"); // → action menu, swapped in behind the same root
+	await until(() => text(root).includes("Actions for")); // one async file read away
+	const menu = text(root);
+	check("nav: Enter opens the action menu behind the same custom()", captured.length === 1 && ["view", "work", "close"].every((o) => menu.includes(o)), menu);
+	const m1 = root.render(80);
+	await press("\x1b[B");
+	check("nav: a cursor move in the menu changes what is rendered", root.render(80) !== m1);
+	await press("\x1b[A"); // back on "view"
+	await press("\r"); // → detail overlay: the one place a second custom() opens
+	await until(() => captured.length === 2);
+	const detail = captured[1]?.comp;
+	check("nav: view opens the detail overlay as a second custom(), and it fits the width", captured.length === 2 && !!detail && fits(detail), `${captured.length} custom() call(s)`);
+	const d1 = text(detail);
+	await press("\x1b[B");
+	await press("\x1b[B");
+	await press("\x1b[6~"); // down, down, page down
+	check("nav: the overlay scrolls and shows the body", text(detail) !== d1 && (d1 + text(detail)).includes("Line one"));
+
+	// Esc walks back out: overlay → menu → selector → closed.
+	await press("\x1b"); // the overlay's Esc; the grace lets the plugin's follow-up (re-activating the menu) land
+	const overlayClosed = captured[1]?.closed ?? new Promise(() => {});
+	check("nav: Esc closes the overlay", await Promise.race([overlayClosed.then(() => true), sleep(200).then(() => false)]));
+	root.handleInput("\x1b");
+	await until(() => !text(root).includes("Actions for"));
+	check("nav: …and the menu for the selector", !text(root).includes("Actions for") && root.render(80).length === height0);
+	root.handleInput("\x1b");
+	const result = await Promise.race([done, sleep(500).then(() => "__timeout__")]);
+	check("nav: Esc closes the selector — the handler resolves", result !== "__timeout__", JSON.stringify(result));
 }
 
 console.log(`\n==== ${pass} passed, ${fail} failed ====`);
