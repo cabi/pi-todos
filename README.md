@@ -156,4 +156,4 @@ Changes in this fork, developed measurement-first across seven generations
 - garbage collection of todos closed after `gcDays` days (default 7; aged by `created_at`/`updated_at`/`closed_at`)
 - single-flight auto-promotion: closing a todo promotes the next open one to `in_progress`
 
-Modifications © 2026 cabi. See [NOTICE.md](NOTICE.md).
+Modifications © 2026–2027 cabi. See [NOTICE.md](NOTICE.md).
