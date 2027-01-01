@@ -64,6 +64,23 @@ work. Single-flight (`closeFlights`): when several closes finish in parallel,
 only the last one may promote. Fills vacancies only — never demotes parallel
 `in_progress` items. Reported via the `Promoted TODO-… → in_progress: …` note.
 
+
+## Roster
+
+The open todos of the `list` view — this session's assigned ones first,
+then the unassigned open ones — as the agent is told about them.
+`buildTodoRoster` renders one line per todo (`  TODO-… [status] title`),
+and that text doubles as the signature of what the agent has last seen
+(`toldRoster`, per extension instance). `before_agent_start` returns it
+as a `todo-status` message whenever the signature differs: at the start
+of a session, after `/todos` or another session changed the list. The
+agent's own `todo` calls update the signature on `tool_result` instead —
+it saw its own change — so an unchanged roster is never repeated and an
+empty one is never sent. `session_compact` sends the same message
+unconditionally: compaction drops the context, not the files.
+`formatTodoStatus` renders the same todos as the footer line
+(`ctx.ui.setStatus("todos", …)`), refreshed from the same reads.
+
 ## Action gate
 
 The resolve → mutate → answer pipeline every tool action passes through

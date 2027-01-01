@@ -1,6 +1,6 @@
 # pi-todos
 
-*A file-backed todo tool for the [pi coding agent](https://github.com/earendil-works/pi-coding-agent) — durable Markdown todo files with pid-locking, garbage collection, compaction re-injection, and single-flight auto-promotion.*
+*A file-backed todo tool for the [pi coding agent](https://github.com/earendil-works/pi-coding-agent) — durable Markdown todo files with pid-locking, garbage collection, a change-gated open-todo roster, and single-flight auto-promotion.*
 
 **Based on the [`todos`](https://github.com/mitsuhiko/agent-stuff/blob/main/extensions/todos.ts) extension by [Armin Ronacher](https://github.com/mitsuhiko) ([agent-stuff](https://github.com/mitsuhiko/agent-stuff)), Apache-2.0 — extensively extended and benchmarked (see [Credits](#credits--license)).**
 
@@ -26,7 +26,7 @@ The refresh endpoint 500s when the grant expired more than 24h ago …
 | property | pi-todos | session-replay extensions |
 |---|---|---|
 | State survives crash / restart / new session | ✅ files on disk | in-memory per session |
-| Survives context compaction | ✅ re-injection hook + files | replay from session log |
+| Survives context compaction | ✅ roster before every run + files | replay from session log |
 | Multi-agent safe (two sessions, one repo) | ✅ claim/release + assignment | — |
 | Concurrent-write safety | ✅ pid locks w/ dead-lock stealing | — |
 | Self-cleaning | ✅ GC of closed todos after `gcDays` days (default 7) | — |
@@ -132,7 +132,7 @@ Findings:
 
 ## Compatibility
 
-- pi ≥ 1.3 (extension API: `registerTool`, `registerCommand`, `session_start` / `session_compact` hooks); verified against pi 1.12.0
+- pi ≥ 1.3 (extension API: `registerTool`, `registerCommand`, the `session_start` / `before_agent_start` / `session_compact` hooks, `ctx.ui.setStatus`); verified against pi 1.12.0. The dialogs' `blocked` status needs pi ≥ 1.5.1 — older pi ignores it, as it does the `destructiveHint` annotation
 - Node ≥ 18, no runtime dependencies (pi ≥ 1.8 itself requires Node ≥ 22.19)
 - Works headless (`pi -p`) and interactive (TUI `/todos` browser)
 
@@ -149,7 +149,8 @@ Changes in this fork, developed measurement-first across seven generations
 ([docs/BENCHMARK.md](docs/BENCHMARK.md)):
 
 - lean prompt surface: salient description, `promptSnippet`, "3+ steps" trigger guideline, compact list serialization, slim mutation echo, enforced status enum (~230 tokens of tool text per request, −23%)
-- `session_compact` re-injection of open todos (no more post-compaction forgetting)
+- the open-todo roster: told before a run whenever it is news to the agent, re-injected on `session_compact` (no more forgotten lists — in fresh sessions either)
+- a footer line with the open work; the `/todos` dialogs report a blocked question (OSC 7501); the tool declares `destructiveHint`
 - session `claim`/`release` assignment for multi-agent work
 - pid-based write locking with dead-lock stealing (headless-safe)
 - garbage collection of todos closed after `gcDays` days (default 7; aged by `created_at`/`updated_at`/`closed_at`)

@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.4.0 (2027-01-01)
+
+Adopts the extension API surface pi gained between 1.5 and 1.11. Older pi
+ignores the new fields; on current pi the extension now shows its state
+and keeps the agent informed:
+
+- **Open-todo roster before every run.** `before_agent_start` returns a
+  `todo-status` message with the open todos of the `list` view whenever
+  they are news to the agent: at the start of a session, after `/todos`
+  or another session changed the list. The agent's own `todo` calls are
+  not news (recorded on `tool_result`), so an unchanged roster is never
+  repeated and an empty one tells nothing. Previously the agent only
+  heard about open todos after compaction — a fresh or forked session had
+  to call the tool first. `session_compact` keeps re-injecting, now from
+  the same builder (`buildTodoRoster`), so its scope is the `list` view
+  too.
+- **Footer line.** `ctx.ui.setStatus("todos", …)` shows the open work as
+  `todos: 2 open · 1 in progress` and clears when nothing is open;
+  refreshed on session start, after every todo tool result (nested calls
+  included) and after `/todos` changed something. A no-op in print mode.
+- **Blocked status for `/todos`.** Both dialogs report
+  `blocked: { kind: "question" }` (OSC 7501), so terminal companions can
+  tell a waiting question from an idle prompt. Needs pi ≥ 1.5.1 for both
+  dialogs; older pi ignores the option.
+- **`destructiveHint` annotation.** The tool declares
+  `annotations: { destructiveHint: true }` — `delete` removes files,
+  `update` overwrites them. A hint for permission extensions, which
+  decide what to confirm; pi core only forwards it and nothing is
+  prompted by default.
+- **TypeScript as a devDependency,** so `npm test` runs the type check
+  out of the box (`typescript` ^5.9; `package-lock.json` is tracked).
+  `TSC_BIN` still overrides the binary.
+- 118 tests (mock-pi harness), the TUI probe, and print-mode and
+  interactive runs against pi 1.12.0 are all green.
+
 ## 1.3.2 (2027-01-01)
 
 - **Verified against pi 1.12.0** (newest release; 1.8.0 was the last
